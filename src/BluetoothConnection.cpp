@@ -1,4 +1,5 @@
 #include <BluetoothConnection.h>
+#include "DeviceHardware.h"
 
 bool bluetooth_device_connected;
 
@@ -27,11 +28,14 @@ class ServerCallbacks: public BLEServerCallbacks {
   void onConnect(BLEServer* pServer)
   {
     bluetooth_device_connected = true;
+    DeviceHardware::playBluetoothConnectedTone();
   };
  
   void onDisconnect(BLEServer* pServer)
   {
     bluetooth_device_connected = false;
+    DeviceHardware::playBluetoothDisconnectedTone();
+    pServer->startAdvertising();
   }
 };
 

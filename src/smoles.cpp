@@ -1,6 +1,7 @@
 #include <smoles.h>
 
 #include "CD74HC4067.h"
+#include "DeviceHardware.h"
 #include "utils.h"
 
 CD74HC4067 mux(5, 18, 19, 23 /*, 2*/); // Enabling pin is not connected currently
@@ -19,11 +20,13 @@ void Smoles::setup()
   // analog_pin_config = {36,39,34,35,32,33,25,26,27,14,12,13,4,2,15,15};
   // labeling_pin_config = 23;
 
+  DeviceHardware::begin();
   bluetooth_connection.setup();
 }
 
 void Smoles::loop() {
   measure();
+  DeviceHardware::updateStatus(bluetooth_device_connected, true);
 
   if (use_json_output)
   {
