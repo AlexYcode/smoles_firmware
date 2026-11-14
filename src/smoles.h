@@ -15,9 +15,6 @@ public:
     void loop();
 private:
     void measure();
-    const std::string get_csv_message();
-    const std::string get_json_message();
-
     BluetoothConnection bluetooth_connection;
     std::vector<int> measurement_values;
     int labeling_value;

@@ -15,17 +15,23 @@ constexpr uint8_t DS3231_ADDRESS = 0x68;
 
 bool mpuAvailable = false;
 bool rtcAvailable = false;
-bool warningPrinted = false;
+bool buzzerActive = false;
+unsigned long buzzerStopAt = 0;
+DeviceHardware::LedOverrideColor overrideColor = DeviceHardware::LedOverrideColor::None;
+DeviceHardware::LedOverrideMode overrideMode = DeviceHardware::LedOverrideMode::Off;
+uint32_t overridePeriodMs = 500;
+unsigned long overrideStartedAt = 0;
 
 uint8_t fromBcd(uint8_t value) {
   return ((value >> 4) * 10) + (value & 0x0F);
 }
 
 void setLed(uint8_t pin, bool on) {
-  if (pin == GREEN_LED_PIN || pin == RED_LED_PIN) {
-    return;
-  }
   digitalWrite(pin, on ? HIGH : LOW);
+}
+
+uint8_t toBcd(uint8_t value) {
+  return static_cast<uint8_t>(((value / 10) << 4) | (value % 10));
 }
 
 bool writeRegister(uint8_t address, uint8_t reg, uint8_t value) {
@@ -50,13 +56,42 @@ bool readRegisters(uint8_t address, uint8_t reg, uint8_t *buffer, size_t length)
   return true;
 }
 
-void playTonePair(unsigned int lowFrequency, unsigned int highFrequency,
-                  unsigned long duration) {
-  tone(BUZZER_LOW_PIN, lowFrequency, duration);
-  tone(BUZZER_HIGH_PIN, highFrequency, duration);
-  delay(duration);
-  noTone(BUZZER_LOW_PIN);
-  noTone(BUZZER_HIGH_PIN);
+void startTonePair(unsigned int lowFrequency, unsigned int highFrequency,
+                   unsigned long duration) {
+  if (lowFrequency > 0) {
+    tone(BUZZER_LOW_PIN, lowFrequency);
+  } else {
+    noTone(BUZZER_LOW_PIN);
+  }
+  if (highFrequency > 0) {
+    tone(BUZZER_HIGH_PIN, highFrequency);
+  } else {
+    noTone(BUZZER_HIGH_PIN);
+  }
+  buzzerActive = duration > 0;
+  buzzerStopAt = millis() + duration;
+}
+
+bool isLeap(uint16_t year) {
+  return (year % 4 == 0) && ((year % 100 != 0) || (year % 400 == 0));
+}
+
+uint8_t daysInMonth(uint16_t year, uint8_t month) {
+  static const uint8_t days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  return days[month - 1] + (month == 2 && isLeap(year) ? 1 : 0);
+}
+
+void civilFromDays(int64_t days, uint16_t &year, uint8_t &month, uint8_t &day) {
+  days += 719468;
+  const int64_t era = (days >= 0 ? days : days - 146096) / 146097;
+  const uint32_t dayOfEra = static_cast<uint32_t>(days - era * 146097);
+  const uint32_t yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146096) / 365;
+  const int32_t yearValue = static_cast<int32_t>(yearOfEra) + static_cast<int32_t>(era) * 400;
+  const uint32_t dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100);
+  const uint32_t monthPart = (5 * dayOfYear + 2) / 153;
+  month = static_cast<uint8_t>(monthPart + (monthPart < 10 ? 3 : -9));
+  day = static_cast<uint8_t>(dayOfYear - (153 * monthPart + 2) / 5 + 1);
+  year = static_cast<uint16_t>(yearValue + (month <= 2));
 }
 }
 
@@ -64,11 +99,13 @@ namespace DeviceHardware {
 
 void begin() {
   pinMode(BLUE_LED_PIN, OUTPUT);
-  pinMode(GREEN_LED_PIN, INPUT);
-  pinMode(RED_LED_PIN, INPUT);
+  pinMode(GREEN_LED_PIN, OUTPUT);
+  pinMode(RED_LED_PIN, OUTPUT);
   pinMode(BUZZER_LOW_PIN, OUTPUT);
   pinMode(BUZZER_HIGH_PIN, OUTPUT);
   setLed(BLUE_LED_PIN, false);
+  setLed(GREEN_LED_PIN, false);
+  setLed(RED_LED_PIN, false);
 
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(400000);
@@ -89,24 +126,32 @@ void begin() {
   if (!rtcAvailable) {
     Serial.println("DS3231 not found at 0x68");
   }
-  if (!warningPrinted && (GREEN_LED_PIN >= 34 || RED_LED_PIN >= 34)) {
-    Serial.println("Warning: GPIO34/GPIO35 are input-only on classic ESP32");
-    warningPrinted = true;
-  }
 }
 
 void updateStatus(bool bluetoothConnected, bool recording) {
   static unsigned long lastChange = 0;
   static bool phase = false;
   unsigned long now = millis();
-  unsigned long interval = bluetoothConnected ? 500 : 250;
+  updateBuzzer();
+  if (overrideColor != LedOverrideColor::None) {
+    bool on = overrideMode == LedOverrideMode::On;
+    if (overrideMode == LedOverrideMode::Blink) {
+      on = ((millis() - overrideStartedAt) / overridePeriodMs) % 2 == 0;
+    }
+    setLed(GREEN_LED_PIN, on && (overrideColor == LedOverrideColor::Green || overrideColor == LedOverrideColor::All));
+    setLed(BLUE_LED_PIN, on && (overrideColor == LedOverrideColor::Blue || overrideColor == LedOverrideColor::All));
+    setLed(RED_LED_PIN, on && (overrideColor == LedOverrideColor::Red || overrideColor == LedOverrideColor::All));
+    return;
+  }
+
+  unsigned long interval = bluetoothConnected ? 500 : 125;
   if (now - lastChange >= interval) {
     lastChange = now;
     phase = !phase;
   }
 
   if (!bluetoothConnected) {
-    setLed(GREEN_LED_PIN, phase);
+    setLed(GREEN_LED_PIN, true);
     setLed(BLUE_LED_PIN, phase);
     setLed(RED_LED_PIN, false);
     return;
@@ -128,12 +173,41 @@ void setRecording(bool recording) {
   (void)recording;
 }
 
+void setLedOverride(LedOverrideColor color, LedOverrideMode mode, uint32_t periodMs) {
+  overrideColor = color;
+  overrideMode = mode;
+  overridePeriodMs = periodMs == 0 ? 500 : periodMs;
+  overrideStartedAt = millis();
+}
+
+void clearLedOverride() {
+  overrideColor = LedOverrideColor::None;
+  overrideMode = LedOverrideMode::Off;
+}
+
+bool hasLedOverride() { return overrideColor != LedOverrideColor::None; }
+LedOverrideColor ledOverrideColor() { return overrideColor; }
+LedOverrideMode ledOverrideMode() { return overrideMode; }
+uint32_t ledOverridePeriodMs() { return overridePeriodMs; }
+
+void updateBuzzer() {
+  if (buzzerActive && static_cast<long>(millis() - buzzerStopAt) >= 0) {
+    noTone(BUZZER_LOW_PIN);
+    noTone(BUZZER_HIGH_PIN);
+    buzzerActive = false;
+  }
+}
+
+void playCommandTone(uint16_t lowFrequency, uint16_t highFrequency, uint16_t durationMs) {
+  startTonePair(lowFrequency, highFrequency, durationMs);
+}
+
 void playBluetoothConnectedTone() {
-  playTonePair(50, 1000, 250);
+  startTonePair(50, 1000, 250);
 }
 
 void playBluetoothDisconnectedTone() {
-  playTonePair(1000, 50, 250);
+  startTonePair(1000, 50, 250);
 }
 
 bool mpu6050Available() {
@@ -172,6 +246,48 @@ bool readDs3231(Ds3231DateTime &dateTime) {
   dateTime.month = fromBcd(buffer[5] & 0x1F);
   dateTime.year = 2000 + fromBcd(buffer[6]);
   return true;
+}
+
+uint64_t dateTimeToUnixMs(const Ds3231DateTime &dateTime) {
+  int64_t days = 0;
+  for (uint16_t year = 1970; year < dateTime.year; ++year) {
+    days += isLeap(year) ? 366 : 365;
+  }
+  for (uint8_t month = 1; month < dateTime.month; ++month) {
+    days += daysInMonth(dateTime.year, month);
+  }
+  days += dateTime.date - 1;
+  return static_cast<uint64_t>((days * 86400LL + dateTime.hour * 3600LL + dateTime.minute * 60LL + dateTime.second) * 1000LL);
+}
+
+bool writeDs3231UnixMs(uint64_t unixMs) {
+  uint64_t totalSeconds = unixMs / 1000;
+  int64_t days = static_cast<int64_t>(totalSeconds / 86400);
+  uint32_t seconds = static_cast<uint32_t>(totalSeconds % 86400);
+  uint16_t year;
+  uint8_t month;
+  uint8_t date;
+  civilFromDays(days, year, month, date);
+  Ds3231DateTime dateTime = {
+    static_cast<uint8_t>(seconds % 60),
+    static_cast<uint8_t>((seconds / 60) % 60),
+    static_cast<uint8_t>(seconds / 3600),
+    static_cast<uint8_t>((days + 4) % 7 + 1),
+    date, month, year
+  };
+  if (dateTime.year < 2000 || dateTime.year > 2099) {
+    return false;
+  }
+  Wire.beginTransmission(DS3231_ADDRESS);
+  Wire.write(0x00);
+  Wire.write(toBcd(dateTime.second));
+  Wire.write(toBcd(dateTime.minute));
+  Wire.write(toBcd(dateTime.hour));
+  Wire.write(toBcd(dateTime.day));
+  Wire.write(toBcd(dateTime.date));
+  Wire.write(toBcd(dateTime.month));
+  Wire.write(toBcd(static_cast<uint8_t>(dateTime.year - 2000)));
+  return Wire.endTransmission() == 0;
 }
 
 }
