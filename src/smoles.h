@@ -6,15 +6,22 @@
 
 #include <BluetoothConnection.h>
 #include <Constants.h>
+#include "DeviceHardware.h"
+#include "SamplingConfig.h"
 
 class Smoles
 {
 public:
     Smoles(bool _use_json_output, bool _use_left_foot);
     void setup();
-    void loop();
+    void loop(const SamplingConfig &config);
 private:
-    void measure();
+    void measure(const SamplingConfig &config);
+    bool updateMotion(const DeviceHardware::Mpu6050Sample &sample, bool valid);
+    unsigned long lastMotionAt = 0;
+    bool haveMotionSample = false;
+    bool powerSaving = false;
+    DeviceHardware::Mpu6050Sample previousImu{};
     BluetoothConnection bluetooth_connection;
     std::vector<int> measurement_values;
     int labeling_value;

@@ -8,6 +8,7 @@
 #include <BLE2902.h>
 #include <Constants.h>
 #include <Globals.h>
+#include <freertos/semphr.h>
 
 struct __attribute__((packed)) DataFrame {
   uint16_t magic;
@@ -37,6 +38,7 @@ class BluetoothConnection
     BLECharacteristic *characteristicTX;
     std::string rxBuffer;
     uint32_t sequence;
+    SemaphoreHandle_t txMutex = nullptr;
 
     void handleCommand(const std::string &line);
     void notifyJson(const char *json);
@@ -47,6 +49,8 @@ class BluetoothConnection
     void notify(const std::string &_message);
     void notifyData(const int16_t *pressure, const DataFrame &frameWithoutCrc);
     bool isConnected() const;
+    bool suspendRadio();
+    bool resumeRadio();
     void onReceived(const std::string &value);
 
 };

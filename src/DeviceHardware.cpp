@@ -114,7 +114,10 @@ void begin() {
   mpuAvailable = readRegisters(MPU6050_ADDRESS, 0x75, &whoAmI, 1) &&
                  (whoAmI == 0x68 || whoAmI == 0x69);
   if (mpuAvailable) {
-    mpuAvailable = writeRegister(MPU6050_ADDRESS, 0x6B, 0x00);
+    mpuAvailable = writeRegister(MPU6050_ADDRESS, 0x6B, 0x00) &&
+                   writeRegister(MPU6050_ADDRESS, 0x6C, 0x00) &&
+                   writeRegister(MPU6050_ADDRESS, 0x1B, 0x00) && // +/-250 degrees/s
+                   writeRegister(MPU6050_ADDRESS, 0x1C, 0x00);   // +/-2 g
   }
 
   uint8_t seconds = 0;
@@ -212,6 +215,32 @@ void playBluetoothDisconnectedTone() {
 
 bool mpu6050Available() {
   return mpuAvailable;
+}
+
+void silenceOutputs() {
+  setLed(BLUE_LED_PIN, false);
+  setLed(GREEN_LED_PIN, false);
+  setLed(RED_LED_PIN, false);
+  noTone(BUZZER_LOW_PIN);
+  noTone(BUZZER_HIGH_PIN);
+  buzzerActive = false;
+}
+
+bool setImuLowPower(bool enabled) {
+  if (!mpuAvailable) return false;
+  // 5 Hz accelerometer cycle mode; gyros and temperature off.
+  if (enabled) {
+    return writeRegister(MPU6050_ADDRESS, 0x6C, 0x47) &&
+           writeRegister(MPU6050_ADDRESS, 0x6B, 0x28);
+  }
+  const bool powerRestored = writeRegister(MPU6050_ADDRESS, 0x6B, 0x00);
+  const bool axesRestored = writeRegister(MPU6050_ADDRESS, 0x6C, 0x00);
+  delay(50); // Allow the gyroscope to settle.
+  if (!powerRestored || !axesRestored) {
+    mpuAvailable = false;
+    Serial.println("MPU-6050 restore failed; keeping pressure sampling enabled");
+  }
+  return powerRestored && axesRestored;
 }
 
 bool readMpu6050(Mpu6050Sample &sample) {

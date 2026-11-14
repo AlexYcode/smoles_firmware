@@ -8,7 +8,7 @@ Sensor MUX
     pin18                   MUX S1
     pin19                   MUX S2
     pin23                   MUX S3
-    // pin02                MUX enable      // not wired on board 01 
+    pin02                   MUX enable
 
     pin33                   switch [GND/3v3, via pull-up/down] (for labeling or other functions)
 

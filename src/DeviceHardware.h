@@ -55,6 +55,8 @@ void playBluetoothDisconnectedTone();
 
 bool mpu6050Available();
 bool readMpu6050(Mpu6050Sample &sample);
+bool setImuLowPower(bool enabled);
+void silenceOutputs();
 bool ds3231Available();
 bool readDs3231(Ds3231DateTime &dateTime);
 bool writeDs3231UnixMs(uint64_t unixMs);

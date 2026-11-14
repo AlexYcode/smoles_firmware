@@ -3,6 +3,18 @@
 
 #define NUMBER_OF_PRESSURE_SENSORS 16
 
+#ifndef SMOLES_LEFT_FOOT
+#define SMOLES_LEFT_FOOT 0
+#endif
+#if SMOLES_LEFT_FOOT != 0 && SMOLES_LEFT_FOOT != 1
+#error "SMOLES_LEFT_FOOT must be 0 (right) or 1 (left)"
+#endif
+
+constexpr unsigned long MOTION_IDLE_TIMEOUT_MS = 30000;
+constexpr uint64_t IDLE_WAKE_INTERVAL_US = 500000;
+constexpr int MOTION_ACCEL_DELTA = 820; // ~0.05 g at +/-2 g
+constexpr int MOTION_GYRO_THRESHOLD = 655; // ~5 degrees/s at +/-250 degrees/s
+
 // See the following for generating UUIDs:
 // https://www.uuidgenerator.net/
 #define SERVICE_UUID   "ab0828b1-198e-4351-b779-901fa0e0371e"

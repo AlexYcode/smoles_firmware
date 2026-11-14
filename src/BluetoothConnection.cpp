@@ -1,6 +1,9 @@
 #include <BluetoothConnection.h>
 #include "DeviceHardware.h"
 #include <ArduinoJson.h>
+#include <esp_bt.h>
+#include <esp_bt_main.h>
+#include "SamplingConfig.h"
 
 bool bluetooth_device_connected;
 volatile bool recording_active = false;
@@ -54,6 +57,7 @@ class ServerCallbacks: public BLEServerCallbacks {
   void onDisconnect(BLEServer* pServer)
   {
     bluetooth_device_connected = false;
+    samplingConfigWord.store(packSamplingConfig(SamplingConfig{}));
     DeviceHardware::playBluetoothDisconnectedTone();
     pServer->startAdvertising();
   }
@@ -62,8 +66,10 @@ class ServerCallbacks: public BLEServerCallbacks {
 void BluetoothConnection::setup()
 {
   activeConnection = this;
+  txMutex = xSemaphoreCreateMutex();
+  configASSERT(txMutex != nullptr);
   sequence = 0;
-  BLEDevice::init("SMOLEsDevice-0001");
+  BLEDevice::init(SMOLES_LEFT_FOOT ? "SMOLEsDevice-Left" : "SMOLEsDevice-Right");
 
   // https://github.com/nkolban/esp32-snippets/issues/945
   BLEDevice::setMTU(517);
@@ -116,8 +122,39 @@ bool BluetoothConnection::isConnected() const {
   return bluetooth_device_connected && characteristicTX != nullptr;
 }
 
+bool BluetoothConnection::suspendRadio() {
+  if (bluetooth_device_connected) return false;
+  BLEDevice::getAdvertising()->stop();
+  if (esp_bluedroid_disable() != ESP_OK) {
+    BLEDevice::getAdvertising()->start();
+    return false;
+  }
+  if (esp_bt_controller_disable() != ESP_OK) {
+    esp_bluedroid_enable();
+    BLEDevice::getAdvertising()->start();
+    return false;
+  }
+  return true;
+}
+
+bool BluetoothConnection::resumeRadio() {
+  if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_INITED &&
+      esp_bt_controller_enable(ESP_BT_MODE_BLE) != ESP_OK) return false;
+  if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_INITIALIZED &&
+      esp_bluedroid_enable() != ESP_OK) return false;
+  BLEDevice::getAdvertising()->start();
+  return true;
+}
+
 void BluetoothConnection::notifyJson(const char *json) {
-  notify(json);
+  xSemaphoreTake(txMutex, portMAX_DELAY);
+  // JSON is a newline-delimited byte stream too: fit even the minimum ATT MTU.
+  const size_t length = strlen(json);
+  for (size_t offset = 0; offset < length; offset += 20) {
+    const size_t count = (length - offset > 20) ? 20 : length - offset;
+    notify(std::string(json + offset, count));
+  }
+  xSemaphoreGive(txMutex);
 }
 
 void BluetoothConnection::onReceived(const std::string &value) {
@@ -159,8 +196,8 @@ void BluetoothConnection::handleCommand(const std::string &line) {
   const char *errorCode = nullptr;
   const char *errorMessage = nullptr;
   if (strcmp(cmd, "start_recording") == 0) {
-    recording_active = true;
     sequence = 0;
+    recording_active = true;
     DeviceHardware::setRecording(true);
   } else if (strcmp(cmd, "stop_recording") == 0) {
     recording_active = false;
@@ -170,6 +207,37 @@ void BluetoothConnection::handleCommand(const std::string &line) {
     response["status"]["connected"] = bluetooth_device_connected;
     response["status"]["imu_available"] = DeviceHardware::mpu6050Available();
     response["status"]["rtc_available"] = DeviceHardware::ds3231Available();
+    response["status"]["foot"] = SMOLES_LEFT_FOOT ? "left" : "right";
+    const SamplingConfig config = currentSamplingConfig();
+    response["status"]["sampling"]["rate_hz"] = config.rateHz;
+    response["status"]["sampling"]["settle_us"] = config.settleUs;
+    response["status"]["sampling"]["post_read_us"] = config.postReadUs;
+    response["status"]["sampling"]["keep_awake"] = config.keepAwake;
+  } else if (strcmp(cmd, "set_sampling") == 0) {
+    SamplingConfig config = currentSamplingConfig();
+    if (recording_active) {
+      success = false; errorCode = "recording_active";
+      errorMessage = "Stop recording before changing sampling";
+    } else if (!command["rate_hz"].is<int>() ||
+               command["rate_hz"].as<int>() < 0 || command["rate_hz"].as<int>() > 500 ||
+               (!command["settle_us"].isNull() && (!command["settle_us"].is<int>() ||
+                 command["settle_us"].as<int>() < 50 || command["settle_us"].as<int>() > 2000)) ||
+               (!command["post_read_us"].isNull() && (!command["post_read_us"].is<int>() ||
+                 command["post_read_us"].as<int>() < 0 || command["post_read_us"].as<int>() > 2000)) ||
+               (!command["keep_awake"].isNull() && !command["keep_awake"].is<bool>())) {
+      success = false; errorCode = "invalid_sampling";
+      errorMessage = "rate_hz: 0..500; settle_us: 50..2000; post_read_us: 0..2000; keep_awake: boolean";
+    } else {
+      config.rateHz = command["rate_hz"].as<uint16_t>();
+      config.settleUs = command["settle_us"] | config.settleUs;
+      config.postReadUs = command["post_read_us"] | config.postReadUs;
+      config.keepAwake = command["keep_awake"] | config.keepAwake;
+      samplingConfigWord.store(packSamplingConfig(config));
+      response["sampling"]["rate_hz"] = config.rateHz;
+      response["sampling"]["settle_us"] = config.settleUs;
+      response["sampling"]["post_read_us"] = config.postReadUs;
+      response["sampling"]["keep_awake"] = config.keepAwake;
+    }
   } else if (strcmp(cmd, "get_time") == 0) {
     DeviceHardware::Ds3231DateTime dateTime;
     if (!DeviceHardware::readDs3231(dateTime)) {
@@ -234,6 +302,7 @@ void BluetoothConnection::handleCommand(const std::string &line) {
 
 void BluetoothConnection::notifyData(const int16_t *pressure, const DataFrame &frameWithoutCrc) {
   if (!isConnected()) return;
+  xSemaphoreTake(txMutex, portMAX_DELAY);
   DataFrame frame = frameWithoutCrc;
   frame.magic = DATA_FRAME_MAGIC;
   frame.version = DATA_FRAME_VERSION;
@@ -262,4 +331,5 @@ void BluetoothConnection::notifyData(const int16_t *pressure, const DataFrame &f
     characteristicTX->setValue(packet, DATA_CHUNK_HEADER_SIZE + count);
     characteristicTX->notify();
   }
+  xSemaphoreGive(txMutex);
 }
