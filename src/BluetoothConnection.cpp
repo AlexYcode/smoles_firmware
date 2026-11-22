@@ -10,6 +10,20 @@ volatile bool recording_active = false;
 static BluetoothConnection *activeConnection = nullptr;
 
 namespace {
+std::atomic<bool> wholeFrameTransport{false};
+BLEServer *activeServer = nullptr;
+
+uint16_t negotiatedMtu() {
+  if (activeServer == nullptr) return 23;
+  const auto peers = activeServer->getPeerDevices(false);
+  if (peers.empty()) return 23;
+  uint16_t mtu = 517;
+  for (const auto &peer : peers) {
+    if (peer.second.mtu < mtu) mtu = peer.second.mtu;
+  }
+  return mtu;
+}
+
 uint16_t crc16Ccitt(const uint8_t *data, size_t length) {
   uint16_t crc = 0xFFFF;
   for (size_t i = 0; i < length; ++i) {
@@ -57,6 +71,7 @@ class ServerCallbacks: public BLEServerCallbacks {
   void onDisconnect(BLEServer* pServer)
   {
     bluetooth_device_connected = false;
+    wholeFrameTransport.store(false);
     samplingConfigWord.store(packSamplingConfig(SamplingConfig{}));
     DeviceHardware::playBluetoothDisconnectedTone();
     pServer->startAdvertising();
@@ -75,6 +90,7 @@ void BluetoothConnection::setup()
   BLEDevice::setMTU(517);
 
   BLEServer *server = BLEDevice::createServer();
+  activeServer = server;
   server->setCallbacks(new ServerCallbacks());
 
   BLEService *service = server->createService(SERVICE_UUID);
@@ -208,11 +224,29 @@ void BluetoothConnection::handleCommand(const std::string &line) {
     response["status"]["imu_available"] = DeviceHardware::mpu6050Available();
     response["status"]["rtc_available"] = DeviceHardware::ds3231Available();
     response["status"]["foot"] = SMOLES_LEFT_FOOT ? "left" : "right";
+    response["status"]["transport"] = wholeFrameTransport.load() ? "frame" : "chunks";
+    response["status"]["mtu"] = negotiatedMtu();
     const SamplingConfig config = currentSamplingConfig();
     response["status"]["sampling"]["rate_hz"] = config.rateHz;
     response["status"]["sampling"]["settle_us"] = config.settleUs;
     response["status"]["sampling"]["post_read_us"] = config.postReadUs;
     response["status"]["sampling"]["keep_awake"] = config.keepAwake;
+  } else if (strcmp(cmd, "set_transport") == 0) {
+    const char *mode = command["mode"] | "";
+    if (recording_active) {
+      success = false; errorCode = "recording_active";
+      errorMessage = "Stop recording before changing transport";
+    } else if (strcmp(mode, "chunks") != 0 && strcmp(mode, "frame") != 0) {
+      success = false; errorCode = "invalid_transport";
+      errorMessage = "mode must be chunks or frame";
+    } else if (strcmp(mode, "frame") == 0 && negotiatedMtu() < DATA_FRAME_SIZE + 3) {
+      success = false; errorCode = "mtu_too_small";
+      errorMessage = "frame mode requires negotiated ATT MTU >= 77";
+    } else {
+      wholeFrameTransport.store(strcmp(mode, "frame") == 0);
+      response["transport"] = mode;
+      response["mtu"] = negotiatedMtu();
+    }
   } else if (strcmp(cmd, "set_sampling") == 0) {
     SamplingConfig config = currentSamplingConfig();
     if (recording_active) {
@@ -312,6 +346,16 @@ void BluetoothConnection::notifyData(const int16_t *pressure, const DataFrame &f
   frame.crc16 = crc16Ccitt(reinterpret_cast<const uint8_t *>(&frame), DATA_FRAME_SIZE - sizeof(frame.crc16));
 
   const uint8_t *bytes = reinterpret_cast<const uint8_t *>(&frame);
+  if (wholeFrameTransport.load()) {
+    // Opt-in wire format: the same 74-byte frame/CRC, without CH envelopes.
+    // Never submit an oversized notification or silently change formats.
+    if (negotiatedMtu() >= DATA_FRAME_SIZE + 3) {
+      characteristicTX->setValue(const_cast<uint8_t *>(bytes), DATA_FRAME_SIZE);
+      characteristicTX->notify();
+    }
+    xSemaphoreGive(txMutex);
+    return;
+  }
   const uint16_t chunkCount = (DATA_FRAME_SIZE + DATA_CHUNK_PAYLOAD_SIZE - 1) / DATA_CHUNK_PAYLOAD_SIZE;
   for (uint16_t chunk = 0; chunk < chunkCount; ++chunk) {
     uint8_t packet[DATA_CHUNK_HEADER_SIZE + DATA_CHUNK_PAYLOAD_SIZE] = {};
