@@ -53,6 +53,29 @@ for microSD card
 
     rest                    unsused
 
+
+## Sensor Channel Mapping 
+    |        L         |        R         |
+    | Sensor | Channel | Sensor | Channel |
+    |--------|---------|--------|---------|
+    | S1     | Ch06    | S1     | Ch07    |
+    | S2     | Ch07    | S2     | Ch06    |
+    | S3     | Ch05    | S3     | Ch15    |
+    | S4     | Ch08    | S4     | Ch08    |
+    | S5     | Ch15    | S5     | Ch05    |
+    | S6     | Ch04    | S6     | Ch14    |
+    | S7     | Ch11    | S7     | Ch11    |
+    | S8     | Ch14    | S8     | Ch04    |
+    | S9     | Ch00    | S9     | Ch13    |
+    | S10    | Ch10    | S10    | Ch10    |
+    | S11    | Ch13    | S11    | Ch00    |
+    | S12    | Ch01    | S12    | Ch12    |
+    | S13    | Ch09    | S13    | Ch09    |
+    | S14    | Ch12    | S14    | Ch01    |
+    | S15    | Ch03    | S15    | Ch02    |
+    | S16    | Ch02    | S16    | Ch03    |
+
+
 ## Uploading firmware to the ESP32
 
 ### Left and right foot builds
